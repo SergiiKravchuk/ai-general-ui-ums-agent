@@ -51,59 +51,58 @@ class OpenAIClient:
 
         return list(tool_dict.values())
 
-    async def _stream_response(self, messages: list[Message]) -> Message:
+    def _completion_body(self, messages: list[Message]):
+        return {
+            "model": self.model,
+            "messages": [msg.model_dump(exclude_none=True) for msg in messages],
+            "tools": self.tools,
+            "temperature": 0.0,
+            "stream": True
+        }
+
+    async def completion(self, messages: list[Message]):
         """Stream OpenAI response and handle tool calls"""
-        stream = await self.openai.chat.completions.create(
-            **{
-                "model": self.model,
-                "messages": [msg.model_dump(exclude_none=True) for msg in messages],
-                "tools": self.tools,
-                "temperature": 0.0,
-                "stream": True
-            }
-        )
+        response_stream = await self.openai.chat.completions.create(**self._completion_body(messages))
 
         content = ""
         tool_deltas: list[ChoiceDeltaToolCall] = []
 
         print("🤖: ", end="", flush=True)
 
-        async for chunk in stream:
+        async for chunk in response_stream:
+            print(f"Full chunk: '{chunk.model_dump_json(indent=2)}'")
             # TODO: perhaps to make it stream chunks we need to identify whether the message is 'stop'
             #  - if yes stream back to user
             delta = chunk.choices[0].delta
 
             # Stream content
             if delta.content:
-                print(delta.content, end="", flush=True)
+                # print(delta.content, end="", flush=True)
                 content += delta.content
+                yield delta.content
 
             if delta.tool_calls:
                 tool_deltas.extend(delta.tool_calls)
 
-        print()
-        return Message(
+
+        complete_message = Message(
             role=Role.ASSISTANT,
             content=content,
             tool_calls=self._collect_tool_calls(tool_deltas) if tool_deltas else []
         )
 
-    async def get_completion(self, messages: list[Message]) -> Message:
-        """Process user query with streaming and tool calling"""
-        ai_message: Message = await self._stream_response(messages)
+        if complete_message.tool_calls:
+            messages.append(complete_message)
+            tool_message = await self._call_tools(complete_message.tool_calls)
+            messages.append(tool_message)
 
-        # Check if any tool calls are present and perform them
-        if ai_message.tool_calls:
-            messages.append(ai_message)
-            await self._call_tools(ai_message, messages)
             # recursively calling agent with tool messages
-            return await self.get_completion(messages)
+            async for chunk in self.completion(messages):
+                yield chunk
 
-        return ai_message
-
-    async def _call_tools(self, ai_message: Message, messages: list[Message]):
+    async def _call_tools(self, tool_calls: list[dict[str, Any]]):
         """Execute tool calls using MCP client"""
-        for tool_call in ai_message.tool_calls:
+        for tool_call in tool_calls:
             tool_name = tool_call["function"]["name"]
             tool_args = json.loads(tool_call["function"]["arguments"])
 
@@ -116,21 +115,18 @@ class OpenAIClient:
                 tool_result = await client.call_tool(tool_name, tool_args)
                 print(f"🤖 -> ⚙ =: {tool_result}")
 
-                # Add tool result to history
-                messages.append(
-                    Message(
-                        role=Role.TOOL,
-                        content=str(tool_result),
-                        tool_call_id=tool_call["id"],
-                    )
+                return Message(
+                    role=Role.TOOL,
+                    content=str(tool_result),
+                    tool_call_id=tool_call["id"],
                 )
+
             except Exception as e:
                 error_msg = f"Error: {e}"
                 print(error_msg)
-                messages.append(
-                    Message(
-                        role=Role.TOOL,
-                        content=error_msg,
-                        tool_call_id=tool_call["id"],
-                    )
+
+                return Message(
+                    role=Role.TOOL,
+                    content=error_msg,
+                    tool_call_id=tool_call["id"],
                 )

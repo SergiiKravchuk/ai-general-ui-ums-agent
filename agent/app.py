@@ -12,12 +12,21 @@ remote_mcp_server_url = "https://remote.mcpservers.org/fetch/mcp"
 duck_duck_go_docker_image = "mcp/duckduckgo:latest"
 
 
+def continuous_output(message: str):
+    print(f"{message}", end="")
 
 
 def print_message(message: Message):
     print(f"{message.role.value.upper()} > {message.content}")
 
 
+def print_annotation(role: Role):
+    print(role.value.upper(), end="")
+
+# TODO:
+#  - add conversation manager
+#        - add storing data to Redis
+#  - add endpoints to read, create and delete conversations
 async def main():
     mcp_client_config = McpClientConfig(images=[duck_duck_go_docker_image],
                                         urls=[local_mcp_server_url, remote_mcp_server_url])
@@ -43,7 +52,7 @@ async def main():
 
     user_queries = [
         get_user_tool_query,
-        websearch_user_tool_query
+        # websearch_user_tool_query
     ]
 
     system_message = Message(role=Role.SYSTEM, content=SYSTEM_PROMPT)
@@ -51,7 +60,9 @@ async def main():
     for query in user_queries:
         user_message = Message(role=Role.USER, content=query)
         print_message(user_message)
-        await open_ai_client.get_completion(messages=[system_message, user_message])
+        print_annotation(Role.ASSISTANT)
+        async for message in open_ai_client.completion(messages=[system_message, user_message]):
+            continuous_output(message)
         print("\n" + "=" * 100)
 
     for mcp_client in available_mcp_clients:
