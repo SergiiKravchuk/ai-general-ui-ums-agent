@@ -3,9 +3,9 @@ import logging
 
 from pydantic import BaseModel
 
-from agent.clients.mcp.base_client import BaseMcpClient
-from agent.clients.mcp.http_mcp_client import HttpMcpClient
-from agent.clients.mcp.stdio_mcp_client import DockerizedMcpClient
+from agent.clients.mcp_client.base_client import BaseMcpClient
+from agent.clients.mcp_client.http_mcp_client import HttpMcpClient
+from agent.clients.mcp_client.stdio_mcp_client import DockerizedMcpClient
 
 
 logger = logging.getLogger(__name__)

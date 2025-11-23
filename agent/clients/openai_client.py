@@ -2,11 +2,11 @@ import json
 from collections import defaultdict
 from typing import Any
 
-from mcp import Tool
+from mcp.types import Tool
 from openai import AsyncOpenAI
 from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 
-from agent.clients.mcp.base_client import BaseMcpClient
+from agent.clients.mcp_client.base_client import BaseMcpClient
 from agent.models.message import Message, Role
 
 
@@ -70,9 +70,7 @@ class OpenAIClient:
         print("🤖: ", end="", flush=True)
 
         async for chunk in response_stream:
-            print(f"Full chunk: '{chunk.model_dump_json(indent=2)}'")
-            # TODO: perhaps to make it stream chunks we need to identify whether the message is 'stop'
-            #  - if yes stream back to user
+            # print(f"Full chunk: '{chunk.model_dump_json(indent=2)}'")
             delta = chunk.choices[0].delta
 
             # Stream content
@@ -130,3 +128,4 @@ class OpenAIClient:
                     content=error_msg,
                     tool_call_id=tool_call["id"],
                 )
+

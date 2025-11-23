@@ -3,7 +3,7 @@ from typing import Any
 from fastmcp import Client
 from fastmcp.client import StreamableHttpTransport
 
-from agent.clients.mcp.base_client import BaseMcpClient
+from agent.clients.mcp_client.base_client import BaseMcpClient
 
 
 class HttpMcpClient(BaseMcpClient):
