@@ -1,34 +1,41 @@
 import asyncio
+import logging
 import os
+import sys
+from contextlib import asynccontextmanager
+from typing import Optional, Annotated, Any
+
+import uvicorn
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel
+from starlette import status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 
 from agent.clients.mcp_client.mcp_client_factory import McpClientConfig, mcp_clients
 from agent.clients.openai_client import OpenAIClient
 from agent.conversation_manager import ConversationManager
-from agent.models.message import Message, Role
-from agent.prompts import SYSTEM_PROMPT
+from agent.models.message import Message
 
 OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
 local_mcp_server_url = "http://localhost:8005/mcp"
 remote_mcp_server_url = "https://remote.mcpservers.org/fetch/mcp"
 duck_duck_go_docker_image = "mcp/duckduckgo:latest"
 
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[logging.StreamHandler(sys.stdout)]
+)
+logger = logging.getLogger(__name__)
+conversation_manager: Optional[ConversationManager] = None
 
-def continuous_output(message: str):
-    print(f"{message} ", end="")
 
+@asynccontextmanager
+async def startup_and_shutdown(app: FastAPI):
+    global conversation_manager
 
-def print_message(message: Message):
-    print(f"{message.role.value.upper()} > {message.content}")
-
-
-def print_annotation(role: Role):
-    print(role.value.upper(), end="")
-
-# TODO:
-#  + add conversation manager
-#        - add storing data to Redis
-#  - add endpoints to read, create and delete conversations
-async def main():
+    logger.info("Application startup: Initializing resources...")
     mcp_client_config = McpClientConfig(images=[duck_duck_go_docker_image],
                                         urls=[local_mcp_server_url, remote_mcp_server_url])
     available_mcp_clients = await mcp_clients(config=mcp_client_config)
@@ -43,45 +50,124 @@ async def main():
     markdown_tool_list = "\n".join([f"- {tool.name}" for tool in available_tools])
     print(f"⚙️ Available Tools:\n{markdown_tool_list}")
 
-    open_ai_client = OpenAIClient(model="gpt-4o-mini", api_key=OPENAI_API_KEY,
+    open_ai_client = OpenAIClient(model="gpt-4o-mini",
+                                  api_key=OPENAI_API_KEY,
                                   tools=available_tools,
                                   tool_name_client_map=mcp_client_by_tool)
 
     conversation_manager = ConversationManager(open_ai_client)
+    # app.state.conversation_manager = ConversationManager(open_ai_client)
 
-    # websearch_user_tool_query = 'I would like to add a new user but before that please find some info about them in the WEB, the name is Andrej Karpathy.'
-    websearch_user_tool_query = 'Check if Andrej Karpathy. present as a user, if not then search info about him in the web and add him'
-    get_user_tool_query = 'Do we have a User with ID 303?'
+    yield
+    logger.info("Application shutdown: Cleaning up resources...")
 
-    user_queries = [
-        get_user_tool_query,
-        websearch_user_tool_query
-    ]
-
-    user_id = "42"
-    for query in user_queries:
-
-        conversation_id = await conversation_manager.create_conversation(user_id)
-        print(f"Created conversation: id={conversation_id}")
-        print_message(Message(role=Role.USER, content=query))
-        print_annotation(Role.ASSISTANT)
-
-        async for message in conversation_manager.process_message(query, user_id, conversation_id):
-            continuous_output(message)
-        print("\n" + "=" * 100)
-
-    print(f"All titles: {await conversation_manager.get_conversation_titles(user_id)}")
-    print(f"All titles (unknown user): {await conversation_manager.get_conversation_titles("12")}")
-    print(f"All messages for conversation 0: {await conversation_manager.get_conversation_messages(user_id, conversation_id="0")}")
-    await conversation_manager.delete_conversation(user_id, conversation_id="0")
-
-    # final
-    print("Goodbye")
+    await asyncio.gather(*[mcp_client.close_session() for mcp_client in available_mcp_clients])
 
 
-    for mcp_client in available_mcp_clients:
-        await mcp_client.close_session()
+app = FastAPI(lifespan=startup_and_shutdown)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"]
+)
 
 
-if __name__ == "__main__":
-    asyncio.run(main())
+# Request/Response Models
+class ChatRequest(BaseModel):
+    message: Message
+    stream: bool = True
+
+
+class ChatResponse(BaseModel):
+    content: str
+    conversation_id: str
+
+
+class ConversationSummary(BaseModel):
+    id: str
+    title: str
+    created_at: str
+    updated_at: str
+    message_count: int
+
+
+class ConversationMessages(BaseModel):
+    messages: list[dict[str, Any]]
+
+
+class CreateConversationRequest(BaseModel):
+    title: str = None
+
+
+# Endpoints
+@app.get("/health")
+async def health():
+    """Health check endpoint"""
+    logger.debug("Health check requested")
+    return {
+        "status": "healthy",
+        "conversation_manager_initialized": conversation_manager is not None
+    }
+
+
+@app.post("/conversations/{conversation_id}/chat")
+async def process_message(request: ChatRequest, conversation_id: str, user_id: str = "42"):
+    if not conversation_manager:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="System has not initialized correctly (Conversation Manager)")
+
+    return StreamingResponse(conversation_manager.process_message(
+        message=request.message.content,
+        user_id=user_id,
+        conversation_id=conversation_id),
+        media_type="text/event-stream")
+
+
+@app.delete("/conversations/{conversation_id}")
+async def delete_conversation(conversation_id: str, user_id: str = "42"):
+    await conversation_manager.delete_conversation(user_id, conversation_id)
+    return f"Successfully deleted a new conversation with ID={conversation_id}"
+
+
+@app.get("/conversations/{conversation_id}")
+async def get_conversation_messages(conversation_id: str, user_id: str = "42"):
+    messages = [message.model_dump(exclude_none=True) for message in
+                (await conversation_manager.get_conversation_messages(user_id, conversation_id))]
+
+    logger.info(f"Retrieving messages for {conversation_id}:{len(messages)}")
+    return ConversationMessages(messages=messages)
+
+
+@app.get("/conversations")
+# TODO: add user_id value as a header = `user_id: Annotated[str | None, Header()] = None`.
+async def list_conversation_metadata(user_id: str = "42"):
+    if not conversation_manager:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="System has not initialized correctly (Conversation Manager)")
+
+    return [ConversationSummary(
+        id=meta.get("id", "Unknown"),
+        title=meta.get("title", "Unknown"),
+        created_at=meta.get("created_at", "Unknown"),
+        updated_at=meta.get("updated_at", "Unknown"),
+        message_count=meta.get("message_count", 0)
+    )
+        for meta in (await conversation_manager.get_conversation_metadata(user_id))]
+
+
+@app.post("/conversations", status_code=status.HTTP_201_CREATED)
+async def create_conversation(request: CreateConversationRequest, user_id: str = "42"):
+    if not conversation_manager:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="System has not initialized correctly (Conversation Manager)")
+
+    conversation_id = await conversation_manager.create_conversation(request.title, user_id)
+
+    logger.info(f"Successfully created a new conversation with ID={conversation_id}")
+    return {"id": conversation_id}
+
+
+if __name__ == '__main__':
+    uvicorn.run(app, host="0.0.0.0", port=8011, log_level="debug")

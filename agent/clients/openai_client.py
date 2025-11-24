@@ -62,6 +62,8 @@ class OpenAIClient:
 
     async def completion(self, messages: list[Message]):
         """Stream OpenAI response and handle tool calls"""
+        # from agent.clients.mock_open_ai_client import mock_response_stream
+        # response_stream = mock_response_stream() # for local testing
         response_stream = await self.openai.chat.completions.create(**self._completion_body(messages))
 
         content = ""
@@ -76,27 +78,45 @@ class OpenAIClient:
             # Stream content
             if delta.content:
                 # print(delta.content, end="", flush=True)
+                chunk_data = {
+                    "choices": [{
+                        "delta": {"content": delta.content},
+                        "index": 0,
+                        "finish_reason": None
+                    }]
+                }
+                yield f"data: {json.dumps(chunk_data)}\n\n"
                 content += delta.content
-                yield delta.content
 
             if delta.tool_calls:
                 tool_deltas.extend(delta.tool_calls)
-
 
         complete_message = Message(
             role=Role.ASSISTANT,
             content=content,
             tool_calls=self._collect_tool_calls(tool_deltas) if tool_deltas else []
         )
+        messages.append(complete_message)
 
         if complete_message.tool_calls:
-            messages.append(complete_message)
             tool_message = await self._call_tools(complete_message.tool_calls)
             messages.append(tool_message)
 
             # recursively calling agent with tool messages
             async for chunk in self.completion(messages):
                 yield chunk
+            return
+
+        # Completion signal
+        final_chunk = {
+            "choices": [{
+                "delta": {},
+                "index": 0,
+                "finish_reason": "stop"
+            }]
+        }
+        yield f"data: {json.dumps(final_chunk)}\n\n"
+        yield "data: [DONE]\n\n"
 
     async def _call_tools(self, tool_calls: list[dict[str, Any]]):
         """Execute tool calls using MCP client"""
