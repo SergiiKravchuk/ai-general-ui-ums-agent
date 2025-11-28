@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 
 from agent.clients.mcp_client.mcp_client_factory import McpClientConfig, mcp_clients
 from agent.clients.openai_client import OpenAIClient
+from agent.clients.storage.storage_client import create_default_storage
 from agent.conversation_manager import ConversationManager
 from agent.models.message import Message
 
@@ -55,7 +56,7 @@ async def startup_and_shutdown(app: FastAPI):
                                   tools=available_tools,
                                   tool_name_client_map=mcp_client_by_tool)
 
-    conversation_manager = ConversationManager(open_ai_client)
+    conversation_manager = ConversationManager(open_ai_client, create_default_storage())
     # app.state.conversation_manager = ConversationManager(open_ai_client)
 
     yield
