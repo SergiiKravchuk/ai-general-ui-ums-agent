@@ -36,8 +36,12 @@ class SystemMessage(Message):
     role: Literal[Role.SYSTEM] = Role.SYSTEM
 
 
+class ToolMessage(Message):
+    role: Literal[Role.TOOL] = Role.TOOL
+
+
 MessageUnion = Annotated[
-    Union[UserMessage, AssistantMessage, SystemMessage],
+    Union[UserMessage, AssistantMessage, SystemMessage, ToolMessage],
     Field(discriminator="role"),
 ]
 

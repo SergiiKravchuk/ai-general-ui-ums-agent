@@ -7,7 +7,7 @@ from openai import AsyncOpenAI
 from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 
 from agent.clients.mcp_client.base_client import BaseMcpClient
-from agent.models.message import Message, Role
+from agent.models.message import Message, Role, AssistantMessage, ToolMessage
 
 
 class OpenAIClient:
@@ -91,16 +91,15 @@ class OpenAIClient:
             if delta.tool_calls:
                 tool_deltas.extend(delta.tool_calls)
 
-        complete_message = Message(
-            role=Role.ASSISTANT,
+        complete_message = AssistantMessage(
             content=content,
-            tool_calls=self._collect_tool_calls(tool_deltas) if tool_deltas else []
+            tool_calls=self._collect_tool_calls(tool_deltas) if tool_deltas else None
         )
         messages.append(complete_message)
 
         if complete_message.tool_calls:
-            tool_message = await self._call_tools(complete_message.tool_calls)
-            messages.append(tool_message)
+            tool_results = await self._call_tools(complete_message.tool_calls)
+            messages.extend(tool_results)
 
             # recursively calling agent with tool messages
             async for chunk in self.completion(messages):
@@ -120,6 +119,8 @@ class OpenAIClient:
 
     async def _call_tools(self, tool_calls: list[dict[str, Any]]):
         """Execute tool calls using MCP client"""
+
+        tool_results = []
         for tool_call in tool_calls:
             tool_name = tool_call["function"]["name"]
             tool_args = json.loads(tool_call["function"]["arguments"])
@@ -133,19 +134,18 @@ class OpenAIClient:
                 tool_result = await client.call_tool(tool_name, tool_args)
                 print(f"🤖 -> ⚙ =: {tool_result}")
 
-                return Message(
-                    role=Role.TOOL,
+                tool_results.append(ToolMessage(
                     content=str(tool_result),
                     tool_call_id=tool_call["id"],
-                )
+                ))
 
             except Exception as e:
                 error_msg = f"Error: {e}"
                 print(error_msg)
 
-                return Message(
-                    role=Role.TOOL,
+                tool_results.append(ToolMessage(
                     content=error_msg,
                     tool_call_id=tool_call["id"],
-                )
+                ))
+        return tool_results
 
